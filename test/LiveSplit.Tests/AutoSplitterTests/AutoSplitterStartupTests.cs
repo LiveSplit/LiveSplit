@@ -332,9 +332,10 @@ public class AutoSplitterStartupTests
     }
 
     [Theory]
-    [InlineData(200, "test script")]
-    [InlineData(503, "cached script")]
-    public async Task PreserveCachedFilesWhenAnUpdateFails(int status, string expected)
+    [InlineData(200, false, "test script")]
+    [InlineData(503, false, "cached script")]
+    [InlineData(200, true, "cached script")]
+    public async Task PreserveCachedFilesWhenAnUpdateFails(int status, bool holdResponse, string expected)
     {
         string originalPath = ComponentManager.BasePath;
         IWebProxy originalProxy = WebRequest.DefaultWebProxy;
@@ -344,11 +345,12 @@ public class AutoSplitterStartupTests
         {
             ComponentManager.BasePath = directory;
             WebRequest.DefaultWebProxy = null;
-            using var server = new LocalServer(status);
+            using var server = new LocalServer(status, holdResponse);
             var splitter = new AutoSplitter { URLs = [server.Url] };
             File.WriteAllText(splitter.LocalPath, "cached script");
             bool succeeded = await splitter.ForceUpdateAsync(null);
-            Assert.Equal(status == 200, succeeded);
+            Assert.True(server.Requested.Task.IsCompleted);
+            Assert.Equal(status == 200 && !holdResponse, succeeded);
             Assert.Equal(expected, File.ReadAllText(splitter.LocalPath));
             Assert.Empty(Directory.GetFiles(Path.Combine(directory, "Components"), "*.tmp"));
         }
