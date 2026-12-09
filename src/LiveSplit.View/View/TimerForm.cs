@@ -2427,7 +2427,7 @@ public partial class TimerForm : Form
         }
 
         run.FixSplits();
-        DeactivateAutoSplitter();
+        CurrentState.Run.AutoSplitter?.DetachFromRun();
         CurrentState.Run = run;
         InvalidationRequired = true;
         RegenerateComparisons();
@@ -2486,11 +2486,6 @@ public partial class TimerForm : Form
         {
             Log.Error(ex);
         }
-    }
-
-    private void DeactivateAutoSplitter()
-    {
-        CurrentState.Run.AutoSplitter?.Deactivate();
     }
 
     private void AddCurrentSplitsToLRU(TimingMethod lastTimingMethod, string lastHotkeyProfile)
@@ -3415,7 +3410,7 @@ public partial class TimerForm : Form
             component.Dispose();
         }
 
-        DeactivateAutoSplitter();
+        CurrentState.Run.AutoSplitter?.DetachFromRun();
         Server.StopAll();
     }
 

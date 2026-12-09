@@ -331,6 +331,123 @@ public class AutoSplitterStartupTests
         });
     }
 
+    // Keep focus and validation behavior while skipping unrelated online game-name suggestions.
+    private sealed class TestEditor(LiveSplitState state) : RunEditorDialog(state)
+    {
+        protected override void OnLoad(EventArgs e) => IsInitialized = true;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ClickingActivateAfterEditingGameKeepsThatGameEnabled(bool moveFocusBeforeClick)
+    {
+        OnStaThread(() =>
+        {
+            AutoSplitterFactory original = AutoSplitterFactory.Instance;
+            var originalFactories = ComponentManager.ComponentFactories;
+            string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            string originalPath = ComponentManager.BasePath;
+            try
+            {
+                ComponentManager.BasePath = directory;
+                Directory.CreateDirectory(Path.Combine(directory, "Components"));
+                var scriptFactory = new ScriptFactory();
+                typeof(ComponentManager).GetProperty(nameof(ComponentManager.ComponentFactories)).SetValue(null,
+                    new Dictionary<string, IComponentFactory> { ["LiveSplit.ScriptableAutoSplit.dll"] = scriptFactory });
+                var next = new ControlledSplitter { Type = AutoSplitterType.Script, Games = ["new game"], URLs = ["https://example.invalid/test.asl"] };
+                File.WriteAllText(next.LocalPath, "cached script");
+                var catalog = new ListFactory { AutoSplitters = new Dictionary<string, AutoSplitter> { ["new game"] = next } };
+                typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, catalog);
+                var run = new Run(new StandardComparisonGeneratorsFactory()) { GameName = "Old Game" };
+                run.AddSegment("Finish");
+                var state = new LiveSplitState(run, null, null, null, new Settings { ActiveAutoSplitters = ["New Game"] });
+                using var editor = new TestEditor(state);
+                state.Form = editor;
+                editor.Show();
+                var combo = Field<ComboBox>(editor, "cbxGameName");
+                var button = Field<Button>(editor, "btnActivate");
+                editor.Activate();
+                Application.DoEvents();
+                Assert.True(combo.Focus());
+                combo.Text = "New Game";
+                Assert.Equal("Old Game", run.GameName);
+                Assert.Equal(0, next.Preparations);
+                editor.BeginInvoke(new Action(() => next.Release.TrySetResult(true)));
+                if (moveFocusBeforeClick)
+                {
+                    // A mouse click moves focus to the button before the Click event.
+                    Assert.True(button.Focus());
+                }
+                button.PerformClick();
+                Application.DoEvents();
+
+                Assert.Equal("New Game", run.GameName);
+                Assert.Contains("New Game", state.Settings.ActiveAutoSplitters);
+                Assert.True(next.IsActivated);
+                Assert.Equal(1, scriptFactory.CreationCount);
+                button.PerformClick();
+                Assert.DoesNotContain("New Game", state.Settings.ActiveAutoSplitters);
+                Assert.False(next.IsActivated);
+            }
+            finally
+            {
+                typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, original);
+                typeof(ComponentManager).GetProperty(nameof(ComponentManager.ComponentFactories)).SetValue(null, originalFactories);
+                ComponentManager.BasePath = originalPath;
+                Directory.Delete(directory, true);
+            }
+        });
+    }
+
+    [Fact]
+    public void SwitchingGamesDiscardsLateWritesToTheSameFile()
+    {
+        OnStaThread(() =>
+        {
+            AutoSplitterFactory original = AutoSplitterFactory.Instance;
+            string originalPath = ComponentManager.BasePath;
+            IWebProxy originalProxy = WebRequest.DefaultWebProxy;
+            string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+            try
+            {
+                ComponentManager.BasePath = directory;
+                Directory.CreateDirectory(Path.Combine(directory, "Components"));
+                WebRequest.DefaultWebProxy = null;
+                using var slow = new LocalServer(200, holdResponse: true, body: "old game");
+                using var fast = new LocalServer(200, body: "new game");
+                var old = new AutoSplitter { URLs = [slow.Url] };
+                var next = new AutoSplitter { URLs = [fast.Url] };
+                var catalog = new ListFactory { AutoSplitters = new Dictionary<string, AutoSplitter> { ["old game"] = old, ["new game"] = next } };
+                typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, catalog);
+                var run = new Run(new StandardComparisonGeneratorsFactory()) { GameName = "Old Game", AutoSplitter = old };
+                run.AddSegment("Finish");
+                var state = new LiveSplitState(run, null, null, null, new Settings());
+                using var editor = new TestEditor(state);
+                state.Form = editor;
+                editor.Show();
+                Task<bool> oldDownload = old.ForceUpdateAsync(null);
+                Assert.Same(slow.Requested.Task, Task.WhenAny(slow.Requested.Task, oldDownload).GetAwaiter().GetResult());
+                Field<ComboBox>(editor, "cbxGameName").Text = "New Game";
+                Assert.Same(next, run.AutoSplitter);
+                Assert.Equal(old.LocalPath, next.LocalPath);
+                Assert.True(next.ForceUpdateAsync(null).GetAwaiter().GetResult());
+                slow.Release.SetResult(true);
+                bool published = oldDownload.GetAwaiter().GetResult();
+                Assert.Equal("new game", File.ReadAllText(next.LocalPath));
+                Assert.False(published);
+                Assert.Empty(Directory.GetFiles(Path.Combine(directory, "Components"), "*.tmp"));
+            }
+            finally
+            {
+                typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, original);
+                ComponentManager.BasePath = originalPath;
+                WebRequest.DefaultWebProxy = originalProxy;
+                Directory.Delete(directory, true);
+            }
+        });
+    }
+
     [Theory]
     [InlineData(200, false, "test script")]
     [InlineData(503, false, "cached script")]
@@ -445,14 +562,16 @@ public class AutoSplitterStartupTests
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly int status;
+        private readonly string body;
         public string Url { get; }
 
         public TaskCompletionSource<bool> Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public LocalServer(int status, bool holdResponse = false)
+        public LocalServer(int status, bool holdResponse = false, string body = "test script")
         {
             this.status = status;
+            this.body = body;
             if (!holdResponse) Release.SetResult(true);
             listener.Start();
             Url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/test.asl";
@@ -469,7 +588,7 @@ public class AutoSplitterStartupTests
                 while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
                 Requested.SetResult(true);
                 await Release.Task;
-                byte[] response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Test\r\nContent-Length: 11\r\nConnection: close\r\n\r\ntest script");
+                byte[] response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Test\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
                 await stream.WriteAsync(response, 0, response.Length);
             }
             catch (ObjectDisposedException) { }
@@ -500,9 +619,15 @@ public class AutoSplitterStartupTests
         Exception failure = null;
         var thread = new Thread(() =>
         {
-            SynchronizationContext.SetSynchronizationContext(null);
-            try { action(); }
-            catch (Exception ex) { failure = ex; }
+            void RunTest(object sender, EventArgs e)
+            {
+                Application.Idle -= RunTest;
+                try { action(); }
+                catch (Exception ex) { failure = ex; }
+                finally { Application.ExitThread(); }
+            }
+            Application.Idle += RunTest;
+            Application.Run();
         });
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();

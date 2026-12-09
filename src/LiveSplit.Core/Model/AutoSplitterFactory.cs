@@ -159,7 +159,7 @@ public class AutoSplitterFactory
             AutoSplitter latest = Create(game);
             if (run.AutoSplitter != latest)
             {
-                run.AutoSplitter?.InvalidateDefinition();
+                run.AutoSplitter?.DetachFromRun();
                 run.AutoSplitter = latest;
             }
         }

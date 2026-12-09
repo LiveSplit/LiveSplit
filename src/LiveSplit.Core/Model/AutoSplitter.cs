@@ -35,7 +35,7 @@ public class AutoSplitter : ICloneable
     private bool isActivating;
     private Task preparation;
     private readonly object publishLock = new();
-    private int definitionVersion;
+    private int downloadVersion;
     private int activationVersion;
 
     public string Description { get; set; }
@@ -62,7 +62,7 @@ public class AutoSplitter : ICloneable
         isActivating = true;
         try
         {
-            DownloadFiles(forceUpdate: false, progress: null);
+            DownloadFiles(forceUpdate: false, progress: null, downloadVersion);
             ActivateDownloadedFiles(state);
         }
         catch (Exception ex)
@@ -157,13 +157,13 @@ public class AutoSplitter : ICloneable
     protected virtual Task PrepareFilesAsync(IProgress<AutoSplitterUpdateProgress> progress)
     {
         progress?.Report(new AutoSplitterUpdateProgress(0, UiLocalizer.Translate("Checking auto splitter files...")));
-        int version = definitionVersion;
+        int version = downloadVersion;
         return Task.Run(() => DownloadFiles(forceUpdate: false, progress, version));
     }
 
     public Task<bool> ForceUpdateAsync(IProgress<AutoSplitterUpdateProgress> progress)
     {
-        int version = definitionVersion;
+        int version = downloadVersion;
         return Task.Run(() =>
         {
             bool succeeded = DownloadFiles(forceUpdate: true, progress, version);
@@ -195,7 +195,7 @@ public class AutoSplitter : ICloneable
         }
     }
 
-    private bool DownloadFiles(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int? version = null)
+    private bool DownloadFiles(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int version)
     {
         lock (downloadLock)
         {
@@ -203,7 +203,7 @@ public class AutoSplitter : ICloneable
         }
     }
 
-    private bool DownloadFilesCore(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int? version)
+    private bool DownloadFilesCore(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int version)
     {
         DownloadCandidate[] candidates = URLs.Select(url =>
         {
@@ -299,8 +299,8 @@ public class AutoSplitter : ICloneable
 
                 lock (publishLock)
                 {
-                    // A newer definition may already be downloading to the same local filename.
-                    if (version.HasValue && version != definitionVersion)
+                    // The new run or splitter definition may already be using this filename.
+                    if (version != downloadVersion)
                     {
                         return false;
                     }
@@ -571,11 +571,11 @@ public class AutoSplitter : ICloneable
         MessageBox.Show(state.Form, string.Format(UiLocalizer.Translate("The Auto Splitter could not be activated. ({0})"), ex.Message), UiLocalizer.Translate("Activation Failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
-    internal void InvalidateDefinition()
+    public void DetachFromRun()
     {
         lock (publishLock)
         {
-            definitionVersion++;
+            downloadVersion++;
         }
         preparation = null;
         Deactivate();

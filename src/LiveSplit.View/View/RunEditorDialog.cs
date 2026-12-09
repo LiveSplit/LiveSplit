@@ -430,9 +430,9 @@ public partial class RunEditorDialog : Form
     {
         if (IsInitialized)
         {
-            DeactivateAutoSplitter();
-            AutoSplitter splitter = AutoSplitterFactory.Instance.Create(cbxGameName.Text);
-            Run.AutoSplitter = splitter;
+            Run.AutoSplitter?.DetachFromRun();
+            _autoSplitterActivation = null;
+            Run.AutoSplitter = AutoSplitterFactory.Instance.Create(cbxGameName.Text);
             RefreshAutoSplitter();
         }
     }
@@ -2270,7 +2270,7 @@ public partial class RunEditorDialog : Form
         lblDescription.Text = Run.AutoSplitter == null
             ? T("There is no Auto Splitter available for this game.")
             : T(Run.AutoSplitter.Description);
-        btnActivate.Text = Run.IsAutoSplitterActive() || IsAutoSplitterActivationPending
+        btnActivate.Text = CanDeactivateAutoSplitter
             ? T("Deactivate")
             : T("Activate");
         btnActivate.Enabled = Run.AutoSplitter != null;
@@ -2286,13 +2286,18 @@ public partial class RunEditorDialog : Form
     private bool IsAutoSplitterActivationPending => _autoSplitterActivation is { IsCompleted: false }
         && CurrentState.Settings.ActiveAutoSplitters.Contains(Run.GameName);
 
+    private bool CanDeactivateAutoSplitter => Run.IsAutoSplitterActive() || IsAutoSplitterActivationPending;
+
     private void btnActivate_Click(object sender, EventArgs e)
     {
-        if (Run.AutoSplitter == null)
+        // The button and its panel defer validation so the click keeps its displayed action
+        // even when committing the game name starts activation.
+        bool deactivate = CanDeactivateAutoSplitter;
+        if (!Validate() || Run.AutoSplitter == null)
         {
             return;
         }
-        if (Run.AutoSplitter.IsActivated || IsAutoSplitterActivationPending)
+        if (deactivate)
         {
             CurrentState.Settings.ActiveAutoSplitters.Remove(Run.GameName);
             DeactivateAutoSplitter();
@@ -2377,7 +2382,7 @@ public partial class RunEditorDialog : Form
             }
         }
 
-        if (IsDisposed)
+        if (IsDisposed || CurrentState.Run != Run || Run.AutoSplitter != splitter || Run.GameName != game)
         {
             return;
         }
