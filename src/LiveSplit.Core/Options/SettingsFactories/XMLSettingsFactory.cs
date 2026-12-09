@@ -4,6 +4,7 @@ using LiveSplit.Model.RunFactories;
 using LiveSplit.UI.Components;
 using LiveSplit.Web.SRL;
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Xml;
@@ -62,6 +63,15 @@ public class XMLSettingsFactory : ISettingsFactory
             && ParseBool(parent["EnableDPIAwareness"], settings.EnableDPIAwareness);
 
         settings.UILanguage = ParseString(parent["UILanguage"], settings.UILanguage);
+        settings.TransparencySupportEnabled = ParseBool(parent["TransparencySupportEnabled"], settings.TransparencySupportEnabled);
+        settings.CheckForUpdatesOnStartup = ParseBool(parent["CheckForUpdatesOnStartup"], false);
+
+        if (TryParseInt(parent["WindowX"], out int windowX)
+            && TryParseInt(parent["WindowY"], out int windowY))
+        {
+            settings.WindowX = windowX;
+            settings.WindowY = windowY;
+        }
 
         if (version >= new Version(1, 3))
         {
@@ -101,6 +111,15 @@ public class XMLSettingsFactory : ISettingsFactory
                         if (hcpNBestRuns != string.Empty)
                         {
                             settings.HcpNBestRuns = int.Parse(hcpNBestRuns);
+                        }
+                    }
+                    else if (comparisonName == SegmentPercentileComparisonGenerator.ComparisonName)
+                    {
+                        string percentile = generatorNode.GetAttribute("Percentile");
+
+                        if (percentile != string.Empty)
+                        {
+                            settings.SegmentPercentile = double.Parse(percentile, CultureInfo.InvariantCulture);
                         }
                     }
                 }

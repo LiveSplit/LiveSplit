@@ -15,6 +15,7 @@ public interface ISettings : ICloneable
 
     int HcpHistorySize { get; set; }
     int HcpNBestRuns { get; set; }
+    double SegmentPercentile { get; set; }
     bool WarnOnReset { get; set; }
     bool SimpleSumOfBest { get; set; }
     int RefreshRate { get; set; }
@@ -49,4 +50,8 @@ public interface ISettings : ICloneable
     bool DoubleTapPrevention { get; set; }
     bool EnableDPIAwareness { get; set; }
     string UILanguage { get; set; }
+    int? WindowX { get; set; }
+    int? WindowY { get; set; }
+    bool TransparencySupportEnabled { get; set; }
+    bool CheckForUpdatesOnStartup { get; set; }
 }

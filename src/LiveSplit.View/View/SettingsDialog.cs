@@ -16,6 +16,8 @@ public partial class SettingsDialog : Form
 {
     private static string T(string source) => UiLocalizer.Translate(source, LanguageResolver.ResolveCurrentCultureLanguage());
 
+    private CheckBox chkCheckForUpdates;
+
     public ISettings Settings { get; set; }
     public CompositeHook Hook { get; set; }
     public string SelectedHotkeyProfile { get; set; }
@@ -28,6 +30,7 @@ public partial class SettingsDialog : Form
     public string SwitchComparisonPrevious => FormatKey(Settings.HotkeyProfiles[SelectedHotkeyProfile].SwitchComparisonPrevious);
     public string SwitchComparisonNext => FormatKey(Settings.HotkeyProfiles[SelectedHotkeyProfile].SwitchComparisonNext);
     public string ToggleGlobalHotkeys => FormatKey(Settings.HotkeyProfiles[SelectedHotkeyProfile].ToggleGlobalHotkeys);
+    public string ToggleTransparency => FormatKey(Settings.HotkeyProfiles[SelectedHotkeyProfile].ToggleTransparency);
     public float HotkeyDelay
     {
         get => Settings.HotkeyProfiles[SelectedHotkeyProfile].HotkeyDelay;
@@ -81,6 +84,7 @@ public partial class SettingsDialog : Form
         Settings = settings;
         Hook = hook;
 
+        AddUpdateCheckSetting();
         InitializeHotkeyProfiles(hotkeyProfile);
         SetClickEvents(this);
 
@@ -91,6 +95,7 @@ public partial class SettingsDialog : Form
         cbxRaceViewer.DataBindings.Add("SelectedItem", this, "RaceViewer");
         chkAllowGamepads.DataBindings.Add("Checked", this, "AllowGamepadsAsHotkeys");
         chkEnableDPIAwareness.DataBindings.Add("Checked", this, "EnableDPIAwareness");
+        chkCheckForUpdates.DataBindings.Add("Checked", Settings, nameof(ISettings.CheckForUpdatesOnStartup));
 
         txtRefreshRate.DataBindings.Add("Text", this, "RefreshRate");
         txtServerPort.DataBindings.Add("Text", this, "ServerPort");
@@ -117,6 +122,34 @@ public partial class SettingsDialog : Form
         this.MoveIntoOwnerScreen();
     }
 
+    private void AddUpdateCheckSetting()
+    {
+        chkCheckForUpdates = new CheckBox()
+        {
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            AutoSize = true,
+            Margin = new Padding(7, 3, 3, 3),
+            Name = "chkCheckForUpdates",
+            TabIndex = 5,
+            Text = T("Check for updates on startup"),
+            UseVisualStyleBackColor = true
+        };
+
+        foreach (Control control in tableLayoutPanel1.Controls.Cast<Control>().ToArray())
+        {
+            int row = tableLayoutPanel1.GetRow(control);
+            if (row >= 2)
+            {
+                tableLayoutPanel1.SetRow(control, row + 1);
+            }
+        }
+
+        tableLayoutPanel1.RowCount++;
+        tableLayoutPanel1.RowStyles.Insert(2, new RowStyle(SizeType.Absolute, 29F));
+        tableLayoutPanel1.Controls.Add(chkCheckForUpdates, 0, 2);
+        tableLayoutPanel1.SetColumnSpan(chkCheckForUpdates, 4);
+    }
+
     private void InitializeHotkeyProfiles(string hotkeyProfile)
     {
         cmbHotkeyProfiles.Items.AddRange(Settings.HotkeyProfiles.Keys.ToArray());
@@ -133,6 +166,7 @@ public partial class SettingsDialog : Form
         txtToggle.Text = ToggleGlobalHotkeys;
         txtSwitchPrevious.Text = SwitchComparisonPrevious;
         txtSwitchNext.Text = SwitchComparisonNext;
+        txtToggleTransparency.Text = ToggleTransparency;
 
         chkGlobalHotkeys.Checked = GlobalHotkeysEnabled;
         chkDoubleTap.Checked = DoubleTapPrevention;
@@ -298,6 +332,10 @@ public partial class SettingsDialog : Form
     {
         SetHotkeyHandlers((TextBox)sender, x => Settings.HotkeyProfiles[SelectedHotkeyProfile].SwitchComparisonNext = x);
     }
+    private void Toggle_Transparency_Set_Enter(object sender, EventArgs e)
+    {
+        SetHotkeyHandlers((TextBox)sender, x => Settings.HotkeyProfiles[SelectedHotkeyProfile].ToggleTransparency = x);
+    }
 
     private void ClickControl(object sender, EventArgs e)
     {
@@ -334,12 +372,14 @@ public partial class SettingsDialog : Form
         var generatorStates = new Dictionary<string, bool>(Settings.ComparisonGeneratorStates);
         int hcpHistorySize = Settings.HcpHistorySize;
         int hcpNBestRuns = Settings.HcpNBestRuns;
+        double segmentPercentile = Settings.SegmentPercentile;
 
         var dialog = new ChooseComparisonsDialog()
         {
             ComparisonGeneratorStates = generatorStates,
             HcpHistorySize = hcpHistorySize,
-            HcpNBestRuns = hcpNBestRuns
+            HcpNBestRuns = hcpNBestRuns,
+            SegmentPercentile = segmentPercentile
         };
 
         DialogResult result = dialog.ShowDialog(this);
@@ -349,6 +389,7 @@ public partial class SettingsDialog : Form
             Settings.ComparisonGeneratorStates = dialog.ComparisonGeneratorStates;
             Settings.HcpHistorySize = dialog.HcpHistorySize;
             Settings.HcpNBestRuns = dialog.HcpNBestRuns;
+            Settings.SegmentPercentile = dialog.SegmentPercentile;
         }
     }
 

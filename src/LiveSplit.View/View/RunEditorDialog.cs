@@ -48,6 +48,7 @@ public partial class RunEditorDialog : Form
     protected IList<TimeSpan?> SegmentTimeList { get; set; }
     protected bool IsInitialized = false;
     private Task _autoSplitterActivation;
+    private bool updatingAutoSplitter;
     protected Time PreviousPersonalBestTime;
     private readonly CancellationTokenSource FillCbxGameTaskToken = new();
 
@@ -364,6 +365,10 @@ public partial class RunEditorDialog : Form
     protected override void OnHandleDestroyed(EventArgs e)
     {
         AutoSplitterFactory.Instance.AutoSplittersChanged -= AutoSplittersChanged;
+        if (_autoSplitterActivation is { IsCompleted: false } && Run?.AutoSplitter?.IsActivated == false)
+        {
+            DeactivateAutoSplitter();
+        }
         base.OnHandleDestroyed(e);
     }
 
@@ -384,9 +389,9 @@ public partial class RunEditorDialog : Form
         }
     }
 
-    private async void RefreshAutoSplitter(bool allowWhileRunning = false)
+    private async void RefreshAutoSplitter()
     {
-        if (IsDisposed || Disposing || Run == null || CurrentState.Run != Run)
+        if (IsDisposed || Disposing || updatingAutoSplitter || Run == null || CurrentState.Run != Run)
         {
             return;
         }
@@ -394,13 +399,17 @@ public partial class RunEditorDialog : Form
         try
         {
             string game = IsInitialized ? cbxGameName.Text : Run.GameName;
-            Run.AutoSplitter ??= AutoSplitterFactory.Instance.Create(game);
+            AutoSplitter previous = Run.AutoSplitter;
+            if (AutoSplitterFactory.Instance.Reconcile(Run, game) != previous)
+            {
+                _autoSplitterActivation = null;
+            }
             RefreshAutoSplittingUI();
             if (Run.AutoSplitter != null && game == Run.GameName)
             {
                 if (_autoSplitterActivation == null || _autoSplitterActivation.IsCompleted)
                 {
-                    _autoSplitterActivation = Run.AutoSplitter.ActivateAsync(CurrentState, allowWhileRunning);
+                    _autoSplitterActivation = Run.AutoSplitter.ActivateAsync(CurrentState);
                 }
                 RefreshAutoSplittingUI();
                 await _autoSplitterActivation;
@@ -2266,21 +2275,16 @@ public partial class RunEditorDialog : Form
             : T("Activate");
         btnActivate.Enabled = Run.AutoSplitter != null;
         btnSettings.Enabled = Run.IsAutoSplitterActive() && Run.AutoSplitter.Component.GetSettingsControl(LayoutMode.Vertical) != null;
+        btnUpdate.Enabled = Run.AutoSplitter != null && !IsAutoSplitterActivationPending;
         btnWebsite.Visible = Run.AutoSplitter?.Website != null;
 
-        if (Run.AutoSplitter?.Website == null)
-        {
-            tableLayoutPanel1.SetColumnSpan(lblDescription, 5);
-            tableLayoutPanel1.SetColumn(flowLayoutPanel1, 6);
-            tableLayoutPanel1.SetColumnSpan(flowLayoutPanel1, 2);
-        }
-        else
-        {
-            tableLayoutPanel1.SetColumnSpan(lblDescription, 4);
-            tableLayoutPanel1.SetColumn(flowLayoutPanel1, 5);
-            tableLayoutPanel1.SetColumnSpan(flowLayoutPanel1, 3);
-        }
+        tableLayoutPanel1.SetColumnSpan(lblDescription, 4);
+        tableLayoutPanel1.SetColumn(flowLayoutPanel1, 5);
+        tableLayoutPanel1.SetColumnSpan(flowLayoutPanel1, 5);
     }
+
+    private bool IsAutoSplitterActivationPending => _autoSplitterActivation is { IsCompleted: false }
+        && CurrentState.Settings.ActiveAutoSplitters.Contains(Run.GameName);
 
     private void btnActivate_Click(object sender, EventArgs e)
     {
@@ -2288,7 +2292,6 @@ public partial class RunEditorDialog : Form
         {
             return;
         }
-
         if (Run.AutoSplitter.IsActivated || IsAutoSplitterActivationPending)
         {
             CurrentState.Settings.ActiveAutoSplitters.Remove(Run.GameName);
@@ -2300,14 +2303,114 @@ public partial class RunEditorDialog : Form
             {
                 CurrentState.Settings.ActiveAutoSplitters.Add(Run.GameName);
             }
-            RefreshAutoSplitter(allowWhileRunning: true);
+            try
+            {
+                AutoSplitterUpdateForm.Run(
+                    this,
+                    "Activating Auto Splitter",
+                    progress => _autoSplitterActivation = Run.AutoSplitter.ActivateAsync(CurrentState, progress));
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex);
+                MessageBox.Show(this, ex.Message, T("Activation Failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         RefreshAutoSplittingUI();
     }
 
-    private bool IsAutoSplitterActivationPending => _autoSplitterActivation is { IsCompleted: false }
-        && CurrentState.Settings.ActiveAutoSplitters.Contains(Run.GameName);
+    private async void btnUpdate_Click(object sender, EventArgs e)
+    {
+        if (Run.AutoSplitter == null)
+        {
+            return;
+        }
+
+        AutoSplitter splitter = Run.AutoSplitter;
+        string game = Run.GameName;
+        updatingAutoSplitter = true;
+        bool wasActive = Run.IsAutoSplitterActive();
+        bool succeeded = false;
+        bool failedWithException = false;
+        string failureMessage = null;
+        btnActivate.Enabled = false;
+        btnSettings.Enabled = false;
+        btnUpdate.Enabled = false;
+
+        using var progressForm = new AutoSplitterUpdateForm();
+        progressForm.Show(this);
+        try
+        {
+            if (wasActive)
+            {
+                DeactivateAutoSplitter();
+            }
+
+            var progress = new Progress<AutoSplitterUpdateProgress>(progressForm.UpdateProgress);
+            succeeded = await splitter.ForceUpdateAsync(progress).ConfigureAwait(true);
+
+            if (wasActive && !IsDisposed && CurrentState.Run == Run && Run.GameName == game
+                && Run.AutoSplitter == splitter && CurrentState.Settings.ActiveAutoSplitters.Contains(game))
+            {
+                Run.AutoSplitter.ActivateFromLocal(CurrentState);
+                SetAutoSplitterSettings();
+            }
+        }
+        catch (Exception ex)
+        {
+            failedWithException = true;
+            failureMessage = string.Format(T("The Auto Splitter update failed: {0}"), ex.Message);
+            Log.Error(ex);
+        }
+        finally
+        {
+            updatingAutoSplitter = false;
+            if (!progressForm.IsDisposed)
+            {
+                progressForm.Close();
+            }
+
+            if (!IsDisposed)
+            {
+                RefreshAutoSplitter();
+            }
+        }
+
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (succeeded)
+        {
+            MessageBox.Show(
+                this,
+                T("The Auto Splitter was updated successfully."),
+                T("Update complete."),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
+        }
+        else
+        {
+            MessageBox.Show(
+                this,
+                failureMessage ?? T("The Auto Splitter update failed. Check the log for details."),
+                T("Update Failed"),
+                MessageBoxButtons.OK,
+                failedWithException ? MessageBoxIcon.Error : MessageBoxIcon.Warning);
+        }
+    }
+
+    private void SetAutoSplitterSettings()
+    {
+        if (Run.AutoSplitter.IsActivated
+        && Run.AutoSplitterSettings != null
+        && Run.AutoSplitterSettings.GetAttribute("gameName") == cbxGameName.Text)
+        {
+            Run.AutoSplitter.Component.SetSettings(Run.AutoSplitterSettings);
+        }
+    }
 
     private void btnSettings_Click(object sender, EventArgs e)
     {

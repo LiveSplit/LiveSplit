@@ -1,6 +1,7 @@
 ﻿using LiveSplit.Model;
 using LiveSplit.Model.Comparisons;
 using System;
+using System.Globalization;
 using System.Xml;
 using static LiveSplit.UI.SettingsHelper;
 
@@ -47,6 +48,14 @@ public class XMLSettingsSaver : ISettingsSaver
         }
 
         CreateSetting(document, parent, "UILanguage", settings.UILanguage ?? string.Empty);
+        CreateSetting(document, parent, "TransparencySupportEnabled", settings.TransparencySupportEnabled);
+        CreateSetting(document, parent, "CheckForUpdatesOnStartup", settings.CheckForUpdatesOnStartup);
+
+        if (settings.WindowX.HasValue && settings.WindowY.HasValue)
+        {
+            CreateSetting(document, parent, "WindowX", settings.WindowX.Value);
+            CreateSetting(document, parent, "WindowY", settings.WindowY.Value);
+        }
 
         XmlElement recentSplits = document.CreateElement("RecentSplits");
         foreach (RecentSplitsFile splitsFile in settings.RecentSplits)
@@ -93,6 +102,12 @@ public class XMLSettingsSaver : ISettingsSaver
                 XmlAttribute hcpNBestRuns = document.CreateAttribute("HcpNBestRuns");
                 hcpNBestRuns.Value = settings.HcpNBestRuns.ToString();
                 generatorElement.Attributes.Append(hcpNBestRuns);
+            }
+            else if (generator.Key == SegmentPercentileComparisonGenerator.ComparisonName)
+            {
+                XmlAttribute percentile = document.CreateAttribute("Percentile");
+                percentile.Value = settings.SegmentPercentile.ToString(CultureInfo.InvariantCulture);
+                generatorElement.Attributes.Append(percentile);
             }
 
             generatorStates.AppendChild(generatorElement);

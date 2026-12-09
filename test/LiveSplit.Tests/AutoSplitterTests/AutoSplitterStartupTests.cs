@@ -42,6 +42,57 @@ public class AutoSplitterStartupTests
         Assert.True(observed, "Consumers must be notified after the new list is available.");
     }
 
+    private sealed class ListFactory : AutoSplitterFactory
+    {
+        public XmlDocument Response { get; } = new();
+        protected override XmlDocument DownloadAutoSplitters(IProgress<AutoSplitterUpdateProgress> progress) => Response;
+    }
+
+    [Theory]
+    [InlineData("<Unexpected/>")]
+    [InlineData("<AutoSplitters><AutoSplitter/></AutoSplitters>")]
+    [InlineData("duplicate")]
+    [InlineData("valid")]
+    public async Task OnlyPublishAndPersistUsableLists(string response)
+    {
+        const string entry = "<AutoSplitter><Games><Game>test game</Game></Games><URLs><URL>https://example.invalid/test.asl</URL></URLs><Type>Script</Type><Description>old</Description></AutoSplitter>";
+        const string oldList = "<AutoSplitters>" + entry + "</AutoSplitters>";
+        string originalDirectory = Environment.CurrentDirectory;
+        string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+        try
+        {
+            Environment.CurrentDirectory = directory;
+            File.WriteAllText(AutoSplitterFactory.AutoSplittersXmlFile, oldList);
+            File.SetLastWriteTimeUtc(AutoSplitterFactory.AutoSplittersXmlFile, DateTime.UtcNow.AddDays(-1));
+            var factory = new ListFactory();
+            factory.Init();
+            factory.Response.LoadXml(response switch
+            {
+                "valid" => oldList.Replace("old", "new"),
+                "duplicate" => "<AutoSplitters>" + entry + entry + "</AutoSplitters>",
+                _ => response
+            });
+            int notifications = 0;
+            factory.AutoSplittersChanged += (_, _) => notifications++;
+            await factory.RefreshIfStaleAsync(null);
+            var offline = new ListFactory();
+            offline.Init();
+            string expected = response == "valid" ? "new" : "old";
+            Assert.Equal(expected, factory.Create("test game").Description);
+            Assert.Equal(expected, offline.Create("test game").Description);
+            Assert.Equal(response == "valid" ? 1 : 0, notifications);
+            if (response != "valid")
+            {
+                Assert.Equal(oldList, File.ReadAllText(AutoSplitterFactory.AutoSplittersXmlFile));
+            }
+        }
+        finally
+        {
+            Environment.CurrentDirectory = originalDirectory;
+            Directory.Delete(directory, true);
+        }
+    }
+
     [Fact]
     public void PopulateOpenEditorWhenListArrivesWithoutChangingTheGame()
     {
@@ -79,6 +130,49 @@ public class AutoSplitterStartupTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RefreshOpenEditorWithoutReplacingAnActiveComponent(bool active)
+    {
+        OnStaThread(() =>
+        {
+            AutoSplitterFactory original = AutoSplitterFactory.Instance;
+            var factory = new ListFactory();
+            typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, factory);
+            var old = new ControlledSplitter { Games = ["game"], URLs = ["https://example.invalid/old.asl"], Description = "Old" };
+            var latest = new ControlledSplitter { Games = ["game"], URLs = ["https://example.invalid/new.asl"], Description = "New" };
+            if (active) old.Component = new RecordingComponent();
+            try
+            {
+                factory.AutoSplitters = new Dictionary<string, AutoSplitter> { ["game"] = old };
+                var run = new Run(new StandardComparisonGeneratorsFactory()) { GameName = "Game", AutoSplitter = old };
+                run.AddSegment("Finish");
+                var state = new LiveSplitState(run, null, null, null, new Settings { ActiveAutoSplitters = ["Game"] });
+                using var editor = new RunEditorDialog(state);
+                state.Form = editor;
+                _ = editor.Handle;
+                Application.DoEvents();
+                Assert.Equal(active ? 0 : 1, old.Preparations);
+
+                factory.AutoSplitters = new Dictionary<string, AutoSplitter> { ["game"] = latest };
+                Application.DoEvents();
+                Assert.Same(active ? old : latest, run.AutoSplitter);
+                Assert.Equal(active ? "Old" : "New", Field<Label>(editor, "lblDescription").Text);
+                Assert.Equal(active ? 0 : 1, latest.Preparations);
+                old.Release.SetResult(true);
+                latest.Release.SetResult(true);
+                Application.DoEvents();
+                Assert.Equal(active, old.IsActivated);
+            }
+            finally
+            {
+                old.Deactivate();
+                typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, original);
+            }
+        });
+    }
+
+    [Theory]
     [InlineData("unchanged")]
     [InlineData("game changed")]
     [InlineData("run replaced")]
@@ -88,7 +182,7 @@ public class AutoSplitterStartupTests
     [InlineData("closed")]
     [InlineData("download failed with cache")]
     [InlineData("download failed without cache")]
-    [InlineData("timed out")]
+    [InlineData("missing dependency")]
     public void RecheckCurrentRunAfterDownloading(string change)
     {
         OnStaThread(() =>
@@ -97,7 +191,6 @@ public class AutoSplitterStartupTests
             var originalFactories = ComponentManager.ComponentFactories;
             string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
             Directory.CreateDirectory(Path.Combine(directory, "Components"));
-            using var server = new DelayedServer(change.StartsWith("download failed") ? 503 : 200);
             using var form = new Form();
             _ = form.Handle;
             try
@@ -106,7 +199,11 @@ public class AutoSplitterStartupTests
                 var componentFactory = new ScriptFactory();
                 typeof(ComponentManager).GetProperty(nameof(ComponentManager.ComponentFactories)).SetValue(null,
                     new Dictionary<string, IComponentFactory> { ["LiveSplit.ScriptableAutoSplit.dll"] = componentFactory });
-                var splitter = new AutoSplitter { Type = AutoSplitterType.Script, Games = ["test game"], URLs = [server.Url] };
+                var splitter = new ControlledSplitter { Type = AutoSplitterType.Script, Games = ["test game"], URLs = ["https://example.invalid/test.asl"] };
+                if (change == "missing dependency")
+                {
+                    splitter.URLs.Add("https://example.invalid/helper.dat");
+                }
                 if (change == "download failed with cache")
                 {
                     File.WriteAllText(splitter.LocalPath, "cached script");
@@ -120,7 +217,7 @@ public class AutoSplitterStartupTests
                 Task activation = splitter.ActivateAsync(state);
                 Assert.False(activation.IsCompleted, "Activation must yield while the network is pending.");
                 Task secondActivation = splitter.ActivateAsync(state);
-                PumpUntil(() => server.Requested.Task.IsCompleted);
+                Assert.Equal(1, splitter.Preparations);
                 switch (change)
                 {
                     case "game changed": run.GameName = "Other Game"; break;
@@ -130,15 +227,16 @@ public class AutoSplitterStartupTests
                     case "started": state.CurrentPhase = TimerPhase.Running; break;
                     case "closed": form.Dispose(); break;
                 }
-                if (change != "timed out")
+                if (!change.StartsWith("download failed"))
                 {
-                    server.Release.TrySetResult(true);
+                    File.WriteAllText(splitter.LocalPath, "test script");
                 }
+                splitter.Release.SetResult(true);
                 PumpUntil(() => activation.IsCompleted && secondActivation.IsCompleted);
                 activation.GetAwaiter().GetResult();
                 secondActivation.GetAwaiter().GetResult();
 
-                bool missing = change == "download failed without cache" || change == "timed out";
+                bool missing = change == "download failed without cache";
                 Assert.Equal(!missing, File.Exists(splitter.LocalPath));
                 if (!missing)
                 {
@@ -152,22 +250,24 @@ public class AutoSplitterStartupTests
                     Assert.Equal(Thread.CurrentThread.ManagedThreadId, componentFactory.CreationThread);
                     splitter.ActivateAsync(state).GetAwaiter().GetResult();
                     Assert.Equal(1, componentFactory.CreationCount);
+                    splitter.Deactivate();
+                    splitter.ActivateAsync(state).GetAwaiter().GetResult();
+                    Assert.Equal(2, splitter.Preparations);
                 }
                 else if (change == "started" || change == "deactivated")
                 {
                     state.CurrentPhase = TimerPhase.NotRunning;
                     splitter.ActivateAsync(state).GetAwaiter().GetResult();
                     Assert.True(splitter.IsActivated);
+                    Assert.Equal(1, splitter.Preparations);
                 }
-                else if (change == "download failed without cache")
+                else if (change is "download failed without cache" or "download failed with cache" or "missing dependency")
                 {
-                    using var retryServer = new DelayedServer();
-                    splitter.URLs = [retryServer.Url];
-                    Task retry = splitter.ActivateAsync(state);
-                    PumpUntil(() => retryServer.Requested.Task.IsCompleted);
-                    retryServer.Release.TrySetResult(true);
-                    PumpUntil(() => retry.IsCompleted);
-                    retry.GetAwaiter().GetResult();
+                    splitter.Deactivate();
+                    File.WriteAllText(splitter.LocalPath, "updated script");
+                    File.WriteAllText(Path.Combine(directory, "Components", "helper.dat"), "dependency");
+                    splitter.ActivateAsync(state).GetAwaiter().GetResult();
+                    Assert.Equal(2, splitter.Preparations);
                     Assert.True(splitter.IsActivated);
                 }
                 splitter.Deactivate();
@@ -191,9 +291,8 @@ public class AutoSplitterStartupTests
             AutoSplitterFactory original = AutoSplitterFactory.Instance;
             var factory = (AutoSplitterFactory)Activator.CreateInstance(typeof(AutoSplitterFactory), true);
             typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, factory);
-            using var server = new DelayedServer();
-            var previous = new AutoSplitter { Games = ["old game"], URLs = [server.Url], Description = "Old", Component = new RecordingComponent() };
-            var next = new AutoSplitter { Type = AutoSplitterType.Script, Games = ["new game"], URLs = [server.Url], Description = "New" };
+            var previous = new AutoSplitter { Games = ["old game"], URLs = ["https://example.invalid/old.asl"], Description = "Old", Component = new RecordingComponent() };
+            var next = new ControlledSplitter { Type = AutoSplitterType.Script, Games = ["new game"], URLs = ["https://example.invalid/new.asl"], Description = "New" };
             factory.AutoSplitters = new Dictionary<string, AutoSplitter> { ["old game"] = previous };
             if (gameExists) factory.AutoSplitters.Add("new game", next);
             var run = new Run(new StandardComparisonGeneratorsFactory()) { GameName = "Old Game", AutoSplitter = previous };
@@ -215,11 +314,14 @@ public class AutoSplitterStartupTests
                 Assert.Equal("Old Game", run.GameName);
                 Assert.Equal(gameExists, run.AutoSplitter != null);
                 Assert.False(Field<Button>(editor, "btnSettings").Enabled);
+                Assert.Equal(0, next.Preparations);
                 if (gameExists)
                 {
                     typeof(RunEditorDialog).GetMethod("cbxGameName_Validated", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(editor, [combo, EventArgs.Empty]);
-                    PumpUntil(() => server.Requested.Task.IsCompleted);
+                    Assert.Equal(1, next.Preparations);
                     Assert.Equal("New Game", run.GameName);
+                    next.Release.SetResult(true);
+                    PumpUntil(() => Field<Task>(editor, "_autoSplitterActivation").IsCompleted);
                 }
             }
             finally
@@ -227,6 +329,69 @@ public class AutoSplitterStartupTests
                 typeof(AutoSplitterFactory).GetProperty(nameof(AutoSplitterFactory.Instance)).SetValue(null, original);
             }
         });
+    }
+
+    [Theory]
+    [InlineData(200, "test script")]
+    [InlineData(503, "cached script")]
+    public async Task PreserveCachedFilesWhenAnUpdateFails(int status, string expected)
+    {
+        string originalPath = ComponentManager.BasePath;
+        IWebProxy originalProxy = WebRequest.DefaultWebProxy;
+        string directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
+        Directory.CreateDirectory(Path.Combine(directory, "Components"));
+        try
+        {
+            ComponentManager.BasePath = directory;
+            WebRequest.DefaultWebProxy = null;
+            using var server = new LocalServer(status);
+            var splitter = new AutoSplitter { URLs = [server.Url] };
+            File.WriteAllText(splitter.LocalPath, "cached script");
+            bool succeeded = await splitter.ForceUpdateAsync(null);
+            Assert.Equal(status == 200, succeeded);
+            Assert.Equal(expected, File.ReadAllText(splitter.LocalPath));
+            Assert.Empty(Directory.GetFiles(Path.Combine(directory, "Components"), "*.tmp"));
+        }
+        finally
+        {
+            WebRequest.DefaultWebProxy = originalProxy;
+            ComponentManager.BasePath = originalPath;
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task SupersededDownloadCannotOverwriteTheNewDefinitionsFile()
+    {
+        string originalPath = ComponentManager.BasePath;
+        IWebProxy originalProxy = WebRequest.DefaultWebProxy;
+        string directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString())).FullName;
+        try
+        {
+            ComponentManager.BasePath = directory;
+            WebRequest.DefaultWebProxy = null;
+            Directory.CreateDirectory(Path.Combine(directory, "Components"));
+            using var server = new LocalServer(200, holdResponse: true);
+            var old = new AutoSplitter { URLs = [server.Url] };
+            var run = new Run(new StandardComparisonGeneratorsFactory()) { GameName = "game", AutoSplitter = old };
+            Task<bool> download = old.ForceUpdateAsync(null);
+            Assert.Same(server.Requested.Task, await Task.WhenAny(server.Requested.Task, download));
+
+            var latest = new AutoSplitter { URLs = ["https://example.invalid/test.asl"] };
+            var factory = new ListFactory { AutoSplitters = new Dictionary<string, AutoSplitter> { ["game"] = latest } };
+            Assert.Same(latest, factory.Reconcile(run, run.GameName));
+            File.WriteAllText(latest.LocalPath, "new definition");
+            server.Release.SetResult(true);
+            Assert.False(await download);
+            Assert.Equal("new definition", File.ReadAllText(latest.LocalPath));
+            Assert.Empty(Directory.GetFiles(Path.Combine(directory, "Components"), "*.tmp"));
+        }
+        finally
+        {
+            WebRequest.DefaultWebProxy = originalProxy;
+            ComponentManager.BasePath = originalPath;
+            Directory.Delete(directory, true);
+        }
     }
 
     private static T Field<T>(RunEditorDialog editor, string name) =>
@@ -262,20 +427,34 @@ public class AutoSplitterStartupTests
         public new void Dispose() => settingsControl.Dispose();
     }
 
-    private sealed class DelayedServer : IDisposable
+    private sealed class ControlledSplitter : AutoSplitter
+    {
+        public int Preparations { get; private set; }
+        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task PrepareFilesAsync(IProgress<AutoSplitterUpdateProgress> progress)
+        {
+            Preparations++;
+            return Release.Task;
+        }
+    }
+
+    private sealed class LocalServer : IDisposable
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly int status;
-        public TaskCompletionSource<bool> Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Url { get; }
 
-        public DelayedServer(int status = 200)
+        public TaskCompletionSource<bool> Requested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public LocalServer(int status, bool holdResponse = false)
         {
             this.status = status;
+            if (!holdResponse) Release.SetResult(true);
             listener.Start();
             Url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/test.asl";
-            _ = RespondAsync();
+            _ = Task.Run(RespondAsync);
         }
 
         private async Task RespondAsync()
@@ -286,7 +465,7 @@ public class AutoSplitterStartupTests
                 using NetworkStream stream = client.GetStream();
                 using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true);
                 while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
-                Requested.TrySetResult(true);
+                Requested.SetResult(true);
                 await Release.Task;
                 byte[] response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status} Test\r\nContent-Length: 11\r\nConnection: close\r\n\r\ntest script");
                 await stream.WriteAsync(response, 0, response.Length);
