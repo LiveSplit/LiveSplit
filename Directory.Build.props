@@ -19,6 +19,7 @@
     <LangVersion>14</LangVersion>
 
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <Nullable>disable</Nullable>
   </PropertyGroup>
 
