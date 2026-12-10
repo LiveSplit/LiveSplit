@@ -10,7 +10,7 @@
     <PackageVersion Include="SharpDX.DirectInput" Version="4.2.0" />
     <PackageVersion Include="SharpZipLib" Version="1.4.2" />
     <PackageVersion Include="System.Resources.Extensions" Version="10.0.8" />
-    <PackageVersion Include="System.Text.Json" Version="10.0.8" />
+    <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="WebSocketSharp" Version="1.0.3-rc11" />
     <PackageVersion Include="WindowsAPICodePack" Version="8.0.15.2" />
     <PackageVersion Include="xunit" Version="2.4.1" />
