@@ -3,7 +3,7 @@
   <ItemGroup>
     <PackageVersion Include="Codaxy.Xlio" Version="1.0.0" />
     <PackageVersion Include="coverlet.collector" Version="10.1.1" />
-    <PackageVersion Include="GitInfo" Version="3.6.0" />
+    <PackageVersion Include="GitInfo" Version="3.6.1" />
     <PackageVersion Include="IrcDotNet" Version="0.7.0" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="PolySharp" Version="1.17.1" />
