@@ -22,15 +22,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Codaxy.Xlio" Version="1.0.0" />
-    <PackageReference Include="GitInfo" Version="3.6.0" PrivateAssets="all" />
-    <PackageReference Include="IrcDotNet" Version="0.7.0" />
-    <PackageReference Include="PolySharp" Version="1.16.0" PrivateAssets="all" />
-    <PackageReference Include="SharpDX.DirectInput" Version="4.2.0" />
-    <PackageReference Include="SharpZipLib" Version="1.4.2" />
-    <PackageReference Include="System.Resources.Extensions" Version="10.0.8" />
-    <PackageReference Include="System.Text.Json" Version="10.0.8" />
-    <PackageReference Include="WebSocketSharp" Version="1.0.3-rc11" />
+    <PackageReference Include="Codaxy.Xlio" />
+    <PackageReference Include="GitInfo" PrivateAssets="all" />
+    <PackageReference Include="IrcDotNet" />
+    <PackageReference Include="SharpDX.DirectInput" />
+    <PackageReference Include="SharpZipLib" />
+    <PackageReference Include="System.Resources.Extensions" />
+    <PackageReference Include="System.Text.Json" />
+    <PackageReference Include="WebSocketSharp" />
   </ItemGroup>
 
   <ItemGroup>
