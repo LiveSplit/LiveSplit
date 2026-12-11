@@ -25,7 +25,6 @@
     <PackageReference Include="Codaxy.Xlio" />
     <PackageReference Include="GitInfo" PrivateAssets="all" />
     <PackageReference Include="IrcDotNet" />
-    <PackageReference Include="PolySharp" PrivateAssets="all" />
     <PackageReference Include="SharpDX.DirectInput" />
     <PackageReference Include="SharpZipLib" />
     <PackageReference Include="System.Resources.Extensions" />

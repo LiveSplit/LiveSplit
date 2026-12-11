@@ -16,10 +16,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="PolySharp" PrivateAssets="all" />
-  </ItemGroup>
-
-  <ItemGroup>
     <Reference Include="System.Net.Http" />
   </ItemGroup>
 
