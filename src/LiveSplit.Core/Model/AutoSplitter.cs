@@ -33,12 +33,16 @@ public class AutoSplitter : ICloneable
 
     private readonly object downloadLock = new();
     private bool isActivating;
+    private Task preparation;
+    private readonly object publishLock = new();
+    private int downloadVersion;
+    private int activationVersion;
 
     public string Description { get; set; }
     public IEnumerable<string> Games { get; set; }
     public bool IsActivated => Component != null;
     public List<string> URLs { get; set; }
-    public string LocalPath => Path.GetFullPath(Path.Combine(ComponentManager.BasePath ?? "", ComponentManager.PATH_COMPONENTS, FileName));
+    public string LocalPath => GetLocalPath(URLs[0]);
     public string FileName => GetFileName(URLs[0]);
     public AutoSplitterType Type { get; set; }
     public bool ShowInLayoutEditor { get; set; }
@@ -58,7 +62,7 @@ public class AutoSplitter : ICloneable
         isActivating = true;
         try
         {
-            DownloadFiles(forceUpdate: false, progress: null);
+            DownloadFiles(forceUpdate: false, progress: null, downloadVersion);
             ActivateDownloadedFiles(state);
         }
         catch (Exception ex)
@@ -92,37 +96,77 @@ public class AutoSplitter : ICloneable
             isActivating = false;
         }
     }
-    public async Task ActivateAsync(LiveSplitState state, IProgress<AutoSplitterUpdateProgress> progress)
+    public Task ActivateAsync(LiveSplitState state, IProgress<AutoSplitterUpdateProgress> progress)
+        => ActivateAsync(state, allowWhileRunning: true, progress);
+
+    public async Task ActivateAsync(LiveSplitState state, bool allowWhileRunning = false, IProgress<AutoSplitterUpdateProgress> progress = null)
     {
-        if (IsActivated || isActivating)
+        IRun run = state.Run;
+        string game = run.GameName;
+        int version = activationVersion;
+        bool CanActivate() => !IsActivated && !isActivating && activationVersion == version
+            && state.Run == run && run.GameName == game && run.AutoSplitter == this
+            && state.Form is { IsDisposed: false, Disposing: false }
+            && (allowWhileRunning || state.CurrentPhase == TimerPhase.NotRunning)
+            && state.Settings.ActiveAutoSplitters.Contains(game);
+
+        if (!CanActivate())
         {
             return;
         }
 
-        isActivating = true;
+        Task pending = preparation ??= PrepareFilesAsync(progress);
         try
         {
-            progress?.Report(new AutoSplitterUpdateProgress(0, UiLocalizer.Translate("Checking auto splitter files...")));
-            await Task.Run(() => DownloadFiles(forceUpdate: false, progress)).ConfigureAwait(true);
+            await pending;
+            if (preparation != pending)
+            {
+                return;
+            }
+
+            if (!URLs.All(url => File.Exists(GetLocalPath(url))))
+            {
+                preparation = null;
+                return;
+            }
+
+            if (!CanActivate())
+            {
+                return;
+            }
+
+            preparation = null;
             progress?.Report(new AutoSplitterUpdateProgress(95, UiLocalizer.Translate("Activating auto splitter...")));
-            ActivateDownloadedFiles(state);
+            ActivateFromLocal(state);
+            if (IsActivated && run.AutoSplitterSettings?.GetAttribute("gameName") == game)
+            {
+                Component.SetSettings(run.AutoSplitterSettings);
+            }
             progress?.Report(new AutoSplitterUpdateProgress(100, UiLocalizer.Translate("Auto splitter ready.")));
         }
-        catch (Exception ex)
+        catch
         {
-            ShowActivationError(state, ex);
+            if (preparation == pending)
+            {
+                preparation = null;
+            }
+            throw;
         }
-        finally
-        {
-            isActivating = false;
-        }
+    }
+
+    protected virtual Task PrepareFilesAsync(IProgress<AutoSplitterUpdateProgress> progress)
+    {
+        progress?.Report(new AutoSplitterUpdateProgress(0, UiLocalizer.Translate("Checking auto splitter files...")));
+        int version = downloadVersion;
+        return Task.Run(() => DownloadFiles(forceUpdate: false, progress, version));
     }
 
     public Task<bool> ForceUpdateAsync(IProgress<AutoSplitterUpdateProgress> progress)
     {
+        int version = downloadVersion;
         return Task.Run(() =>
         {
-            bool succeeded = DownloadFiles(forceUpdate: true, progress);
+            bool succeeded = DownloadFiles(forceUpdate: true, progress, version);
             progress?.Report(new AutoSplitterUpdateProgress(
                 100,
                 succeeded ? UiLocalizer.Translate("Update complete.") : UiLocalizer.Translate("Update finished with errors.")));
@@ -151,15 +195,15 @@ public class AutoSplitter : ICloneable
         }
     }
 
-    private bool DownloadFiles(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress)
+    private bool DownloadFiles(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int version)
     {
         lock (downloadLock)
         {
-            return DownloadFilesCore(forceUpdate, progress);
+            return DownloadFilesCore(forceUpdate, progress, version);
         }
     }
 
-    private bool DownloadFilesCore(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress)
+    private bool DownloadFilesCore(bool forceUpdate, IProgress<AutoSplitterUpdateProgress> progress, int version)
     {
         DownloadCandidate[] candidates = URLs.Select(url =>
         {
@@ -206,7 +250,7 @@ public class AutoSplitter : ICloneable
         for (int index = 0; index < filesToDownload.Count; index++)
         {
             DownloadItem item = filesToDownload[index];
-            string tempFileName = item.FileName + "-temp";
+            string tempFileName = item.FileName + "." + Path.GetRandomFileName() + ".tmp";
             string tempLocalPath = Path.GetFullPath(Path.Combine(ComponentManager.BasePath ?? "", ComponentManager.PATH_COMPONENTS, tempFileName));
 
             try
@@ -253,7 +297,15 @@ public class AutoSplitter : ICloneable
                         DownloadTimeoutMilliseconds);
                 }
 
-                File.Copy(tempLocalPath, item.LocalPath, true);
+                lock (publishLock)
+                {
+                    // The new run or splitter definition may already be using this filename.
+                    if (version != downloadVersion)
+                    {
+                        return false;
+                    }
+                    File.Copy(tempLocalPath, item.LocalPath, true);
+                }
             }
             catch (WebException)
             {
@@ -471,6 +523,9 @@ public class AutoSplitter : ICloneable
             LastModifiedUtc = lastModifiedUtc;
         }
     }
+    private static string GetLocalPath(string url) =>
+        Path.GetFullPath(Path.Combine(ComponentManager.BasePath ?? "", ComponentManager.PATH_COMPONENTS, GetFileName(url)));
+
     private static string GetFileName(string url)
     {
         if (Uri.TryCreate(url, UriKind.Absolute, out Uri uri))
@@ -516,8 +571,19 @@ public class AutoSplitter : ICloneable
         MessageBox.Show(state.Form, string.Format(UiLocalizer.Translate("The Auto Splitter could not be activated. ({0})"), ex.Message), UiLocalizer.Translate("Activation Failed"), MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
+    public void DetachFromRun()
+    {
+        lock (publishLock)
+        {
+            downloadVersion++;
+        }
+        preparation = null;
+        Deactivate();
+    }
+
     public void Deactivate()
     {
+        activationVersion++;
         if (IsActivated)
         {
             Component.Dispose();
