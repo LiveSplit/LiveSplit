@@ -23,10 +23,6 @@
     <ProjectReference Include="$(LibPath)/WinForms Color Picker/WinFormsColor/WinFormsColor.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <PackageReference Include="PolySharp" Version="1.16.0" PrivateAssets="all" />
-  </ItemGroup>
-
   <Target Name="CleanOutput" AfterTargets="AfterBuild">
     <MakeDir Directories="$(OutputPath)" />
     <Copy SourceFiles="$(ResourcesPath)/SplitsFile.ico" DestinationFolder="$(OutputPath)/Resources" />
