@@ -47,7 +47,26 @@ public partial class TimerForm : Form
     public LiveSplitState CurrentState { get; set; }
     protected ITimerModel Model { get; set; }
     protected CompositeHook Hook { get; set; }
-    protected bool IsInDialogMode { get; set; }
+    private bool isInDialogMode;
+    private bool activationDeferred;
+    protected bool IsInDialogMode
+    {
+        get => isInDialogMode;
+        set
+        {
+            isInDialogMode = value;
+            if (value && CurrentState?.Run?.AutoSplitter is { IsActivated: false } splitter)
+            {
+                splitter.Deactivate();
+                activationDeferred = true;
+            }
+            else if (!value && activationDeferred)
+            {
+                activationDeferred = false;
+                ActivateAutoSplitter();
+            }
+        }
+    }
     protected bool ResetMessageShown { get; set; }
     public new ILayout Layout
     {
@@ -427,6 +446,36 @@ public partial class TimerForm : Form
         BasePath = basePath;
         InitializeComponent();
         Init(splitsPath, layoutPath);
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        AutoSplitterFactory.Instance.AutoSplittersChanged += AutoSplittersChanged;
+        AutoSplittersChanged(this, EventArgs.Empty);
+    }
+
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        AutoSplitterFactory.Instance.AutoSplittersChanged -= AutoSplittersChanged;
+        base.OnHandleDestroyed(e);
+    }
+
+    private void AutoSplittersChanged(object sender, EventArgs e)
+    {
+        if (!IsHandleCreated || IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        try
+        {
+            BeginInvoke(new Action(ActivateAutoSplitter));
+        }
+        catch (InvalidOperationException) when (!IsHandleCreated || IsDisposed || Disposing)
+        {
+            // The window closed while the background update was being delivered.
+        }
     }
 
     private void Init(string splitsPath = null, string layoutPath = null)
@@ -1199,6 +1248,7 @@ public partial class TimerForm : Form
             skipSplitMenuItem.Enabled = false;
             splitMenuItem.Enabled = true;
             splitMenuItem.Text = "Start";
+            ActivateAutoSplitter();
         });
     }
 
@@ -2377,7 +2427,7 @@ public partial class TimerForm : Form
         }
 
         run.FixSplits();
-        DeactivateAutoSplitter();
+        CurrentState.Run.AutoSplitter?.DetachFromRun();
         CurrentState.Run = run;
         InvalidationRequired = true;
         RegenerateComparisons();
@@ -2403,72 +2453,39 @@ public partial class TimerForm : Form
 
     private void CreateAutoSplitter()
     {
-        string gameName = CurrentState.Run.GameName;
-        bool shouldActivate = CurrentState.Settings.ActiveAutoSplitters.Contains(gameName);
-        AutoSplitter splitter = AutoSplitterFactory.Instance.Create(gameName);
-        CurrentState.Run.AutoSplitter = splitter;
+        AutoSplitterFactory factory = AutoSplitterFactory.Instance;
+        if (factory.NeedsRefresh)
+        {
+            _ = factory.RefreshIfStaleAsync(null);
+        }
+        ActivateAutoSplitter();
+    }
 
-        if (!AutoSplitterFactory.Instance.NeedsRefresh && !(splitter != null && shouldActivate))
+    private async void ActivateAutoSplitter()
+    {
+        if (IsDisposed || Disposing || CurrentState?.Run == null)
         {
             return;
         }
+        if (IsInDialogMode)
+        {
+            activationDeferred = true;
+            return;
+        }
 
-        AutoSplitterUpdateForm.Run(
-            IsHandleCreated ? this : null,
-            "Initializing Auto Splitter",
-            async progress =>
+        try
+        {
+            IRun run = CurrentState.Run;
+            AutoSplitter splitter = AutoSplitterFactory.Instance.Reconcile(run, run.GameName);
+            if (splitter != null)
             {
-                if (AutoSplitterFactory.Instance.NeedsRefresh)
-                {
-                    await AutoSplitterFactory.Instance
-                        .RefreshIfStaleAsync(MapProgress(progress, 0, 25))
-                        .ConfigureAwait(true);
-
-                    splitter = AutoSplitterFactory.Instance.Create(gameName);
-                    CurrentState.Run.AutoSplitter = splitter;
-                }
-
-                progress.Report(new AutoSplitterUpdateProgress(25, UiLocalizer.Translate("Loading auto splitter...")));
-                if (splitter != null && shouldActivate)
-                {
-                    await splitter.ActivateAsync(CurrentState, MapProgress(progress, 25, 100)).ConfigureAwait(true);
-                }
-                else
-                {
-                    progress.Report(new AutoSplitterUpdateProgress(100, UiLocalizer.Translate("Initialization complete.")));
-                }
-            });
-
-        if (splitter != null && splitter.IsActivated)
-        {
-            ApplyAutoSplitterSettings(CurrentState.Run, splitter);
+                await splitter.ActivateAsync(CurrentState);
+            }
         }
-    }
-
-    private static IProgress<AutoSplitterUpdateProgress> MapProgress(
-        IProgress<AutoSplitterUpdateProgress> progress,
-        double startPercentage,
-        double endPercentage)
-    {
-        return new Progress<AutoSplitterUpdateProgress>(value =>
+        catch (Exception ex)
         {
-            double percentage = startPercentage + (endPercentage - startPercentage) * value.Percentage / 100;
-            progress.Report(new AutoSplitterUpdateProgress(percentage, value.Status));
-        });
-    }
-    private static void ApplyAutoSplitterSettings(IRun run, AutoSplitter splitter)
-    {
-        if (splitter.IsActivated
-            && run.AutoSplitterSettings != null
-            && run.AutoSplitterSettings.GetAttribute("gameName") == run.GameName)
-        {
-            run.AutoSplitter.Component.SetSettings(run.AutoSplitterSettings);
+            Log.Error(ex);
         }
-    }
-
-    private void DeactivateAutoSplitter()
-    {
-        CurrentState.Run.AutoSplitter?.Deactivate();
     }
 
     private void AddCurrentSplitsToLRU(TimingMethod lastTimingMethod, string lastHotkeyProfile)
@@ -2833,6 +2850,7 @@ public partial class TimerForm : Form
             editor.RunEdited -= editor_RunEdited;
             editor.ComparisonRenamed -= editor_ComparisonRenamed;
             editor.SegmentRemovedOrAdded -= editor_SegmentRemovedOrAdded;
+            ActivateAutoSplitter();
         }
     }
 
@@ -3392,7 +3410,7 @@ public partial class TimerForm : Form
             component.Dispose();
         }
 
-        DeactivateAutoSplitter();
+        CurrentState.Run.AutoSplitter?.DetachFromRun();
         Server.StopAll();
     }
 

@@ -23,6 +23,8 @@ public class AutoSplitterFactory
 
     public static AutoSplitterFactory Instance { get; protected set; }
 
+    public event EventHandler AutoSplittersChanged;
+
     public bool NeedsRefresh => ShouldRefreshAutoSplitters();
 
     public IDictionary<string, AutoSplitter> AutoSplitters
@@ -38,8 +40,10 @@ public class AutoSplitterFactory
         {
             lock (autoSplittersLock)
             {
+                initialized = true;
                 autoSplitters = value;
             }
+            AutoSplittersChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -80,10 +84,15 @@ public class AutoSplitterFactory
         XmlDocument localDocument = LoadAutoSplitters(AutoSplittersXmlFile);
         if (localDocument != null)
         {
-            SetAutoSplitters(localDocument);
+            try
+            {
+                AutoSplitters = ParseAutoSplitters(localDocument);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex);
+            }
         }
-
-
     }
 
     public static AutoSplitter CreateFromXmlElement(XmlElement element)
@@ -143,6 +152,20 @@ public class AutoSplitterFactory
         return null;
     }
 
+    public AutoSplitter Reconcile(IRun run, string game)
+    {
+        if (run.AutoSplitter?.IsActivated != true)
+        {
+            AutoSplitter latest = Create(game);
+            if (run.AutoSplitter != latest)
+            {
+                run.AutoSplitter?.DetachFromRun();
+                run.AutoSplitter = latest;
+            }
+        }
+        return run.AutoSplitter;
+    }
+
     public Task RefreshIfStaleAsync(IProgress<AutoSplitterUpdateProgress> progress)
     {
         return Task.Run(() =>
@@ -159,7 +182,20 @@ public class AutoSplitterFactory
                 {
                     progress?.Report(new AutoSplitterUpdateProgress(0, UiLocalizer.Translate("Updating Auto Splitter list...")));
                     XmlDocument document = DownloadAutoSplitters(progress);
-                    SetAutoSplitters(document);
+                    var splitters = ParseAutoSplitters(document);
+                    try
+                    {
+                        SaveAutoSplitters(document);
+                    }
+                    catch (IOException ex)
+                    {
+                        Log.Error(ex);
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        Log.Error(ex);
+                    }
+                    AutoSplitters = splitters;
                     progress?.Report(new AutoSplitterUpdateProgress(100, UiLocalizer.Translate("Auto Splitter list updated.")));
                 }
                 catch (Exception ex)
@@ -171,7 +207,7 @@ public class AutoSplitterFactory
         });
     }
 
-    protected XmlDocument DownloadAutoSplitters(IProgress<AutoSplitterUpdateProgress> progress = null)
+    protected virtual XmlDocument DownloadAutoSplitters(IProgress<AutoSplitterUpdateProgress> progress = null)
     {
         var request = (HttpWebRequest)WebRequest.Create(AutoSplittersXmlUrl);
         request.Timeout = AutoSplittersRequestTimeoutMilliseconds;
@@ -196,38 +232,34 @@ public class AutoSplitterFactory
         }
 
         memoryStream.Position = 0;
-        XmlDocument autoSplitters = LoadAutoSplitters(memoryStream);
-        SaveAutoSplitters(autoSplitters);
-        return autoSplitters;
+        return LoadAutoSplitters(memoryStream);
     }
-    private void SetAutoSplitters(XmlDocument document)
+
+    private static IDictionary<string, AutoSplitter> ParseAutoSplitters(XmlDocument document)
     {
-        if (document?.DocumentElement == null)
+        XmlElement root = document["AutoSplitters"] ?? throw new InvalidDataException("Missing AutoSplitters root.");
+        var splitters = new Dictionary<string, AutoSplitter>();
+        foreach (XmlElement element in root.ChildNodes.OfType<XmlElement>())
         {
-            return;
+            AutoSplitter splitter = CreateFromXmlElement(element);
+            if (splitter.URLs.Count == 0 || splitter.URLs.Any(string.IsNullOrWhiteSpace)
+                || !splitter.Games.Any() || splitter.Games.Any(string.IsNullOrWhiteSpace))
+            {
+                throw new InvalidDataException("Auto Splitter is missing a game or download URL.");
+            }
+            foreach (string game in splitter.Games)
+            {
+                splitters.Add(game, splitter);
+            }
         }
-
-        try
-        {
-            IDictionary<string, AutoSplitter> splitters = document["AutoSplitters"].ChildNodes.OfType<XmlElement>()
-                .Where(element => element != null)
-                .Select(CreateFromXmlElement)
-                .SelectMany(x => x.Games.Select(y => new KeyValuePair<string, AutoSplitter>(y, x)))
-                .ToDictionary(x => x.Key, x => x.Value);
-
-            AutoSplitters = splitters;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex);
-        }
+        return splitters;
     }
 
-    private static bool ShouldRefreshAutoSplitters()
+    private bool ShouldRefreshAutoSplitters()
     {
         try
         {
-            return !File.Exists(AutoSplittersXmlFile)
+            return AutoSplitters == null || !File.Exists(AutoSplittersXmlFile)
                 || File.GetLastWriteTimeUtc(AutoSplittersXmlFile) < DateTime.UtcNow - AutoSplittersRefreshInterval;
         }
         catch (Exception ex)
@@ -277,7 +309,14 @@ public class AutoSplitterFactory
         try
         {
             document.Save(temporaryPath);
-            File.Copy(temporaryPath, fullPath, true);
+            if (File.Exists(fullPath))
+            {
+                File.Replace(temporaryPath, fullPath, null);
+            }
+            else
+            {
+                File.Move(temporaryPath, fullPath);
+            }
         }
         finally
         {
