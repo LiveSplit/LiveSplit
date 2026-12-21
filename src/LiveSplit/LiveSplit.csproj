@@ -23,6 +23,12 @@
     <ProjectReference Include="$(LibPath)/WinForms Color Picker/WinFormsColor/WinFormsColor.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+  </ItemGroup>
+
   <Target Name="CleanOutput" AfterTargets="AfterBuild">
     <MakeDir Directories="$(OutputPath)" />
     <Copy SourceFiles="$(ResourcesPath)/SplitsFile.ico" DestinationFolder="$(OutputPath)/Resources" />

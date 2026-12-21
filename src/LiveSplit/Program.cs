@@ -16,6 +16,13 @@ internal static class Program
     {
         try
         {
+            { 
+                var wpfWindow = new System.Windows.Window();
+                wpfWindow.Show();
+                wpfWindow.Hide();
+                wpfWindow.Close();
+            }
+
             string executableDirectory = Path.GetDirectoryName(Application.ExecutablePath) ?? string.Empty;
             bool enableDpiAwareness = DpiAwareness.ReadEnabledSetting(Path.Combine(executableDirectory, TimerForm.SETTINGS_PATH));
             DpiAwareness.Initialize(enableDpiAwareness);
