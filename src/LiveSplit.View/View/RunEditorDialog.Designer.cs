@@ -558,6 +558,7 @@ namespace LiveSplit.View
             // flowLayoutPanel1
             // 
             this.tableLayoutPanel1.SetColumnSpan(this.flowLayoutPanel1, 5);
+            this.flowLayoutPanel1.CausesValidation = false;
             this.flowLayoutPanel1.Controls.Add(this.btnWebsite);
             this.flowLayoutPanel1.Controls.Add(this.btnUpdate);
             this.flowLayoutPanel1.Controls.Add(this.btnSettings);
@@ -606,6 +607,7 @@ namespace LiveSplit.View
             // btnActivate
             // 
             this.btnActivate.Anchor = System.Windows.Forms.AnchorStyles.Right;
+            this.btnActivate.CausesValidation = false;
             this.btnActivate.Location = new System.Drawing.Point(7, 3);
             this.btnActivate.Name = "btnActivate";
             this.btnActivate.Size = new System.Drawing.Size(75, 23);

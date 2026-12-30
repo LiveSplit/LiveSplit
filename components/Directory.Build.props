@@ -6,6 +6,7 @@
     <LsSrcPath>$(RootPath)/src</LsSrcPath>
     <LsLibPath>$(RootPath)/lib</LsLibPath>
 
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
     <SatelliteResourceLanguages Condition="'$(MSBuildProjectName)' == 'LiveSplit.ScriptableAutoSplit'">en;zh-Hans</SatelliteResourceLanguages>
     <OutputPath>$(BuildPath)/Components</OutputPath>
   </PropertyGroup>
